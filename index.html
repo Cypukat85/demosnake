@@ -1,0 +1,1510 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#04060d">
+<title>Змейка на шаре</title>
+<style>
+  :root{
+    --ink:#dbe9f5;
+    --dim:#7f96ab;
+    --accent:#7ee06a;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;
+    background:#04060d;
+    color:var(--ink);
+    font-family:"Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+    overflow:hidden;
+    touch-action:none;
+    -webkit-user-select:none;
+    user-select:none;
+    -webkit-tap-highlight-color:transparent;
+  }
+  #scene{position:fixed;inset:0;display:block;width:100%;height:100%}
+
+  /* счёт и рекорд */
+  #hud{
+    position:fixed;left:max(14px, env(safe-area-inset-left));top:max(12px, env(safe-area-inset-top));
+    display:flex;gap:22px;pointer-events:none;
+  }
+  .stat{line-height:1.05}
+  .stat .lbl{
+    display:block;font-size:10px;letter-spacing:.22em;color:var(--dim);text-transform:uppercase;margin-bottom:3px;
+  }
+  .stat .val{
+    font-family:ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    font-size:30px;font-weight:600;
+    text-shadow:0 0 14px rgba(126,224,106,.35), 0 1px 0 rgba(0,0,0,.6);
+  }
+  #rec{color:#9fd0ff}
+  #rec .val{text-shadow:0 0 14px rgba(159,208,255,.3), 0 1px 0 rgba(0,0,0,.6);font-size:22px;font-weight:500}
+
+  /* радар */
+  #radar{
+    position:fixed;right:max(14px, env(safe-area-inset-right));top:max(12px, env(safe-area-inset-top));
+    width:184px;height:184px;pointer-events:none;
+  }
+
+  /* подсказка по управлению (только на телефоне) */
+  #touchhint{
+    position:fixed;left:0;right:0;bottom:max(12px, env(safe-area-inset-bottom));
+    padding-left:max(14px, env(safe-area-inset-left));
+    padding-right:max(14px, env(safe-area-inset-right));
+    text-align:center;font-size:12px;line-height:1.45;color:var(--dim);letter-spacing:.05em;
+    pointer-events:none;opacity:0;
+    transition:opacity .4s;
+  }
+  #touchhint.on{opacity:.75}
+
+  /* оверлеи: старт / пауза / конец игры */
+  #overlay{
+    position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+    background:radial-gradient(circle at 50% 45%, rgba(6,12,22,.55), rgba(3,5,10,.86));
+    opacity:0;pointer-events:none;transition:opacity .25s;
+  }
+  #overlay.on{opacity:1}
+  .card{
+    max-width:min(520px, 88vw);padding:26px 30px;text-align:center;
+    background:rgba(8,15,26,.72);
+    border:1px solid rgba(126,224,106,.22);
+    border-radius:16px;
+    box-shadow:0 20px 70px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.05);
+  }
+  .card h1{
+    margin:0 0 6px;font-size:26px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;
+    color:#eafbe6;text-shadow:0 0 22px rgba(126,224,106,.4);
+  }
+  .card h1.over{color:#ffd9d0;text-shadow:0 0 22px rgba(255,110,90,.4)}
+  .card .sub{margin:0 0 18px;color:var(--dim);font-size:13px;letter-spacing:.04em}
+  .keys{
+    /* minmax(0,1fr) и max-width:100% — иначе длинное описание растягивает сетку
+     * до своей max-content ширины и она лезет за рамку карточки */
+    display:grid;grid-template-columns:auto minmax(0,1fr);gap:7px 14px;justify-content:center;
+    text-align:left;font-size:13px;color:#b9cede;margin:0 auto 18px;width:max-content;max-width:100%;
+  }
+  .keys b{
+    font-family:ui-monospace, Menlo, Consolas, monospace;font-weight:600;color:#e9f6ff;
+    background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.13);
+    border-radius:5px;padding:2px 7px;font-size:12px;white-space:nowrap;
+  }
+  .big{font-size:40px;font-weight:700;margin:2px 0 4px;font-family:ui-monospace, Menlo, Consolas, monospace}
+  .prompt{font-size:13px;color:var(--accent);letter-spacing:.08em}
+  @media (max-width:640px){
+    #radar{width:118px;height:118px}
+    .stat .val{font-size:24px}
+    #rec .val{font-size:18px}
+    .card{padding:20px 18px}
+    .card h1{font-size:20px}
+  }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<canvas id="radar" aria-label="Радар"></canvas>
+
+<div id="hud">
+  <div class="stat"><span class="lbl">Счёт</span><span class="val" id="score">0</span></div>
+  <div class="stat" id="rec"><span class="lbl">Рекорд</span><span class="val" id="best">0</span></div>
+</div>
+
+<div id="touchhint">Вбок — поворот &nbsp;·&nbsp; ^ или вверх — прыжок</div>
+
+<div id="overlay" class="on">
+  <div class="card" id="card"></div>
+</div>
+
+<script>
+"use strict";
+(function(){
+/* ------------------------------------------------------------------ *
+ * Векторы. Мировые единицы: радиус шара R = 1.
+ * ------------------------------------------------------------------ */
+const R = 1;
+function cross(a,b){return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];}
+function dot(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+function len(a){return Math.sqrt(dot(a,a));}
+function norm(a){const l=len(a)||1;return [a[0]/l,a[1]/l,a[2]/l];}
+function sub(a,b){return [a[0]-b[0],a[1]-b[1],a[2]-b[2]];}
+function add(a,b){return [a[0]+b[0],a[1]+b[1],a[2]+b[2]];}
+function scl(a,k){return [a[0]*k,a[1]*k,a[2]*k];}
+// поворот v вокруг единичной оси axis на ang (формула Родригеса)
+function rot(v,axis,ang){
+  const c=Math.cos(ang), s=Math.sin(ang), k=dot(axis,v)*(1-c);
+  const kv=cross(axis,v);
+  return [
+    v[0]*c + kv[0]*s + axis[0]*k,
+    v[1]*c + kv[1]*s + axis[1]*k,
+    v[2]*c + kv[2]*s + axis[2]*k
+  ];
+}
+
+/* ------------------------------------------------------------------ *
+ * Настройки игры
+ * ------------------------------------------------------------------ */
+const CFG = {
+  baseSpeed: 0.62,        // скорость головы по поверхности, миров/с
+  speedPerApple: 0.014,
+  speedTimeRamp: 0.010,   // плавное ускорение во времени
+  maxSpeed: 1.30,
+  boost: 1.75,
+  brake: 0.42,
+  turnRate: 2.45,         // рад/с
+  stickGain: 1.35,        // у края стика поворот круче клавиатурного во столько раз
+  stickDead: 0.11,        // мёртвая зона вокруг центра, в долях радиуса
+  stickFloor: 0.5,        // руль сразу за мёртвой зоной: тап = явный поворот, а не намёк
+  stickCurve: 1.25,       // и дальше линейно до полного у края: чем ближе к краю, тем быстрее
+  stickJump: 0.55,        // смещение вверх (в долях радиуса) — прыжок
+  stickArm: 0.22,         // и возврат сюда — прыжок снова готов
+  stickMarkY: 0.80,       // кнопка прыжка «^»: центр кружка над основанием зоны, в радиусах
+  stickMarkR: 0.20,       // его нарисованный радиус
+  stickMarkW: 0.24,       // полоса короткого тапа по кнопке: полуширина...
+  stickMarkLo: 0.62,      // ...с нижней и верхней границами, в радиусах. Lower — выше
+  stickMarkHi: 1.02,      // обычной точки касания стика, чтобы обычный тап не прыгал
+  stickTapMove: 0.18,     // сильнее такого сдвига пальца тап по кнопке уже не прыжок
+  stickTapTime: 0.35,     // и дольше этого (сек) удержание — уже не тап
+  stickStem: 2.3,         // высота вертикального стебля зоны (ось прыжка), в радиусах
+  stickStemW: 0.55,       // его полуширина, в радиусах
+  spacing: 0.052,         // расстояние между сегментами вдоль хвоста
+  startLen: 7,
+  headR: 0.056,
+  segR0: 0.050,
+  segR1: 0.022,
+  eatDist: 0.085,
+  jumpV: 0.62,            // начальная вертикальная скорость прыжка
+  jumpG: 2.15,
+  jumpCooldown: 0.45,     // передышка после приземления
+  landGrace: 0.16,        // хвост не опасен сразу после приземления
+  safeTail: 6,            // сколько ближайших сегментов не считать препятствием
+  apples: 3,
+  appleFloat: 0.055,
+  appleR: 0.052,
+  fov: 0.6,               // узкий FOV: телевик, шар целиком в кадре
+  camUp: 4.0,             // высота камеры над поверхностью
+  camBack: 1.0,           // и чуть позади головы (наклон нужен, чтобы читался прыжок)
+  lookAhead: 0.46,        // рад — куда смотрит камера вперёд по курсу
+  camLerp: 9.0,
+  // портрет (телефон стоя): снизу съедает зона-стик, без этих двух чисел шар
+  // уезжает вниз и над ним остаётся половина экрана пустого неба
+  portraitZoom: 1.3,      // во сколько раз крупнее шар и змея
+  portraitLift: 0.29,     // на какую долю высоты поднимаем кадр
+  radarRange: Math.PI * 0.97
+};
+
+const REC_KEY = "sphere-snake-record";
+
+/* ------------------------------------------------------------------ *
+ * Состояние
+ * ------------------------------------------------------------------ */
+const S = {
+  mode: "start",          // start | play | pause | over
+  p: [0,1,0],             // единичный вектор головы (нормаль поверхности)
+  t: [0,0,1],             // единичный вектор курса (касательная)
+  h: 0,                   // высота головы над поверхностью (прыжок)
+  vy: 0,
+  airborne: false,
+  jumpCd: 0,
+  landGrace: 0,
+  s: 0,                   // пройденная длина дуги
+  trail: [],
+  score: 0,
+  best: 0,
+  alive: true,
+  grow: 0,
+  elapsed: 0,
+  apples: [],
+  steer: 0,
+  throttle: 0,            // -1 торможение, +1 ускорение
+  deathAt: 0
+};
+
+const cam = {
+  pos: [0,0,3],
+  tgt: [0,0,0],
+  up: [0,1,0],
+  right: [1,0,0],
+  fwd: [0,0,-1],
+  dist: 3,
+  focal: 600,
+  vOff: 0,                // вертикальное смещение кадра в px (портрет поднимает шар)
+  W: 800, H: 600, dpr: 1
+};
+
+const input = {left:false, right:false, fast:false, slow:false, steer:0};
+
+// зона-стик под большой палец: полудиск у нижнего края + вертикальный стебель вверх
+// (перевёрнутая Т). geometry пересчитывается в resize()
+const PAD = {cx:0, cy:0, r:0};
+let IS_TOUCH = false;
+
+/* ------------------------------------------------------------------ *
+ * Случайные единичные векторы / спавн яблок
+ * ------------------------------------------------------------------ */
+function randDir(){
+  const z = Math.random()*2-1;
+  const a = Math.random()*Math.PI*2;
+  const r = Math.sqrt(Math.max(0,1-z*z));
+  return [r*Math.cos(a), z, r*Math.sin(a)];
+}
+function angBetween(a,b){
+  return Math.acos(Math.min(1,Math.max(-1,dot(a,b))));
+}
+function tangentBasis(p){
+  // две касательные к сфере в точке p
+  const hint = Math.abs(p[1]) > 0.92 ? [1,0,0] : [0,1,0];
+  const e1 = norm(sub(hint, scl(p, dot(hint,p))));
+  return [e1, norm(cross(p,e1))];
+}
+function spawnApple(i){
+  for (let attempt=0; attempt<200; attempt++){
+    const d = randDir();
+    if (angBetween(d, S.p) < 0.55) continue;
+    let bad = false;
+    for (let k=0;k<S.apples.length;k++){
+      if (k===i) continue;
+      if (S.apples[k] && angBetween(d, S.apples[k].dir) < 0.42) { bad = true; break; }
+    }
+    if (bad) continue;
+    // не сажать яблоко прямо под тело
+    const pts = bodyPoints();
+    for (let k=0;k<pts.length;k+=3){
+      if (angBetween(d, pts[k].dir) < 0.22) { bad = true; break; }
+    }
+    if (!bad) return {dir:d, born:performance.now(), pulse:Math.random()*6.28};
+  }
+  return {dir:randDir(), born:performance.now(), pulse:Math.random()*6.28};
+}
+
+/* ------------------------------------------------------------------ *
+ * Траектория: голова пишет дугу, тело выбирается через неё по длине
+ * ------------------------------------------------------------------ */
+function trailKeep(){
+  return (CFG.startLen + S.score + 3) * CFG.spacing + 1.2;
+}
+function pushTrail(){
+  const last = S.trail.length ? S.trail[S.trail.length-1] : null;
+  if (!last || S.s - last.s > 1e-4) S.trail.push({s:S.s, p:S.p.slice(), h:S.h});
+  const minS = S.s - trailKeep();
+  while (S.trail.length > 2 && S.trail[1].s < minS) S.trail.shift();
+}
+// лента траектории назад по курсу: без неё всё тело легло бы на голову
+function prefillTrail(){
+  const need = trailKeep() + 4;
+  const step = CFG.spacing/4;
+  let p = S.p.slice();
+  let d = scl(S.t, -1);
+  S.trail = [{s:0, p:p.slice(), h:0}];
+  let acc = 0;
+  while (acc < need){
+    acc += step;
+    const axis = norm(cross(p, d));
+    p = norm(rot(p, axis, step/R));
+    d = norm(rot(d, axis, step/R));
+    d = norm(sub(d, scl(p, dot(d,p))));
+    S.trail.unshift({s:-acc, p:p.slice(), h:0});
+  }
+}
+function slerp(a,b,f){
+  const d = Math.min(1,Math.max(-1,dot(a,b)));
+  const ang = Math.acos(d);
+  if (ang < 1e-5) return norm([a[0]+(b[0]-a[0])*f, a[1]+(b[1]-a[1])*f, a[2]+(b[2]-a[2])*f]);
+  const s0 = Math.sin((1-f)*ang)/Math.sin(ang), s1 = Math.sin(f*ang)/Math.sin(ang);
+  return norm([a[0]*s0+b[0]*s1, a[1]*s0+b[1]*s1, a[2]*s0+b[2]*s1]);
+}
+// состояние траектории на длине ds позади головы: {dir, h}
+function atArc(back){
+  const target = S.s - back;
+  const tr = S.trail;
+  if (!tr.length) return {dir:S.p.slice(), h:S.h};
+  if (target <= tr[0].s) return {dir:tr[0].p.slice(), h:tr[0].h};
+  for (let i=tr.length-1;i>0;i--){
+    if (tr[i].s <= target){
+      const a=tr[i], b=tr[i+1];
+      const span = b.s-a.s;
+      const f = span > 1e-9 ? (target-a.s)/span : 0;
+      return {dir:slerp(a.p,b.p,f), h:a.h+(b.h-a.h)*f};
+    }
+  }
+  const a=tr[tr.length-1];
+  return {dir:a.p.slice(), h:a.h};
+}
+function bodyCount(){
+  return Math.floor(CFG.startLen + S.score + S.grow);
+}
+function bodyPoints(){
+  const n = bodyCount(), out = [];
+  for (let i=1;i<=n;i++){
+    const st = atArc(i*CFG.spacing);
+    out.push({dir:st.dir, h:st.h, i:i, r:segRadius(i,n)});
+  }
+  return out;
+}
+function segRadius(i,n){
+  const f = n>1 ? (i-1)/(n-1) : 0;
+  const taper = Math.pow(1-f, 0.55);
+  return CFG.segR1 + (CFG.segR0-CFG.segR1)*taper;
+}
+function worldOf(dir, height){
+  return scl(dir, R + height);
+}
+
+/* ------------------------------------------------------------------ *
+ * Старт / рестарт
+ * ------------------------------------------------------------------ */
+function loadRecord(){
+  try{
+    const v = parseInt(localStorage.getItem(REC_KEY) || "0", 10);
+    return isFinite(v) && v > 0 ? v : 0;
+  }catch(e){ return 0; }
+}
+function saveRecord(v){
+  try{ localStorage.setItem(REC_KEY, String(v)); }catch(e){}
+}
+function resetGame(){
+  S.p = randDir();
+  const bs = tangentBasis(S.p);
+  S.t = bs[0].slice();
+  S.h = 0; S.vy = 0; S.airborne = false; S.jumpCd = 0; S.landGrace = 0;
+  S.s = 0; S.trail = []; S.score = 0; S.grow = 0; S.alive = true; S.elapsed = 0;
+  S.steer = 0; S.throttle = 0;
+  input.left = input.right = input.fast = input.slow = false;
+  clearStick();
+  stick.markAt = -1e9;   // elapsed обнулился — вспышка кнопки не должна считаться активной
+  S.apples = [];
+  for (let i=0;i<CFG.apples;i++) S.apples.push(spawnApple(i));
+  prefillTrail();
+  cam.snap = true;
+  syncHud();
+}
+
+/* ------------------------------------------------------------------ *
+ * Обновление
+ * ------------------------------------------------------------------ */
+function currentSpeed(){
+  let v = CFG.baseSpeed + S.score*CFG.speedPerApple + S.elapsed*CFG.speedTimeRamp;
+  if (input.fast) v *= CFG.boost;
+  else if (input.slow) v *= CFG.brake;
+  return Math.min(CFG.maxSpeed * (input.fast ? 1.25 : 1), v);
+}
+function doJump(){
+  if (S.mode !== "play" || S.airborne || S.jumpCd > 0) return;
+  S.airborne = true;
+  S.vy = CFG.jumpV;
+}
+function update(dt){
+  if (S.mode !== "play") return;
+  S.elapsed += dt;
+  if (S.jumpCd > 0) S.jumpCd -= dt;
+  if (S.landGrace > 0) S.landGrace -= dt;
+
+  // курс: поворот вокруг нормали. Клавиши дают ±1, стик — аналог от -1 до 1
+  const key = (input.right?1:0) - (input.left?1:0);
+  const steer = key !== 0 ? key : input.steer*CFG.stickGain;
+  if (steer) S.t = norm(rot(S.t, S.p, -steer*CFG.turnRate*dt));
+  // курс обязан остаться касательным
+  S.t = norm(sub(S.t, scl(S.p, dot(S.t,S.p))));
+
+  // движение по геодезической
+  const v = currentSpeed();
+  const ds = v*dt;
+  S.s += ds;
+  const axis = norm(cross(S.p, S.t));
+  S.p = rot(S.p, axis, ds/R);
+  S.t = rot(S.t, axis, ds/R);
+  S.t = norm(sub(S.t, scl(S.p, dot(S.t,S.p))));
+
+  // прыжок
+  if (S.airborne){
+    S.vy -= CFG.jumpG*dt;
+    S.h += S.vy*dt;
+    if (S.h <= 0){
+      S.h = 0; S.vy = 0; S.airborne = false;
+      S.jumpCd = CFG.jumpCooldown;
+      S.landGrace = CFG.landGrace;
+    }
+  }
+  pushTrail();
+
+  // рост после поедания
+  if (S.grow > 0) S.grow = Math.max(0, S.grow - dt*2.2);
+
+  // поедание
+  const hp = worldOf(S.p, S.h + CFG.headR*0.3);
+  for (let i=0;i<S.apples.length;i++){
+    const a = S.apples[i];
+    if (!a) continue;
+    if (angBetween(a.dir, S.p) < CFG.eatDist/R + S.h*0.5){
+      S.score++;
+      S.grow += 1;
+      beep();
+      S.apples[i] = spawnApple(i);
+      syncHud();
+    }
+  }
+
+  // столкновение с собственным телом
+  const safeLen = CFG.safeTail*CFG.spacing;
+  const ignoreTail = S.airborne || S.landGrace > 0;
+  if (!ignoreTail){
+    const n = bodyCount();
+    for (let i=1;i<=n;i++){
+      if (i*CFG.spacing < safeLen) continue;
+      const st = atArc(i*CFG.spacing);
+      const q = worldOf(st.dir, st.h + segRadius(i,n)*0.35);
+      const dx=q[0]-hp[0], dy=q[1]-hp[1], dz=q[2]-hp[2];
+      const d2 = dx*dx+dy*dy+dz*dz;
+      const rr = CFG.headR*0.80 + segRadius(i,n)*0.80;
+      if (d2 < rr*rr){ die(); break; }
+    }
+  }
+}
+function die(){
+  if (!S.alive) return;
+  S.alive = false;
+  S.mode = "over";
+  S.deathAt = performance.now();
+  if (S.score > S.best){ S.best = S.score; saveRecord(S.best); }
+  syncHud();
+  showOverlay("over");
+}
+
+/* ------------------------------------------------------------------ *
+ * Камера: третье лицо — сверху и чуть позади головы
+ * ------------------------------------------------------------------ */
+function updateCamera(dt){
+  const n = S.p;
+  const surf = scl(n, R);
+  const desired = add(add(surf, scl(n, CFG.camUp + S.h*0.85)), scl(S.t, -CFG.camBack));
+  const lookDirRot = rot(n, norm(cross(n,S.t)), CFG.lookAhead);
+  const target = add(scl(lookDirRot, R), scl(n, 0.02));
+  if (!cam.snap){
+    const k = 1 - Math.exp(-CFG.camLerp*dt);
+    cam.pos = [ cam.pos[0]+(desired[0]-cam.pos[0])*k, cam.pos[1]+(desired[1]-cam.pos[1])*k, cam.pos[2]+(desired[2]-cam.pos[2])*k ];
+    cam.tgt = [ cam.tgt[0]+(target[0]-cam.tgt[0])*k, cam.tgt[1]+(target[1]-cam.tgt[1])*k, cam.tgt[2]+(target[2]-cam.tgt[2])*k ];
+  } else {
+    cam.pos = desired.slice(); cam.tgt = target.slice(); cam.snap = false;
+  }
+  const d = sub(cam.tgt, cam.pos);
+  if (len(d) < 1e-4) cam.tgt = add(cam.tgt, scl(n, 0.05));
+  cam.fwd = norm(sub(cam.tgt, cam.pos));
+  let upHint = n.slice();
+  if (Math.abs(dot(cam.fwd, upHint)) > 0.985) upHint = add(upHint, scl(cam.fwd, 0.2));
+  cam.right = norm(cross(cam.fwd, upHint));
+  cam.up = cross(cam.right, cam.fwd);
+  cam.dist = len(cam.pos);           // мир в центре (0,0,0)
+  if (cam.dist < R + 0.25){          // камера никогда не должна провалиться в шар
+    cam.pos = scl(cam.pos, (R+0.25)/cam.dist);
+    cam.dist = R + 0.25;
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Проекция
+ * ------------------------------------------------------------------ */
+function project(X){
+  const dx = X[0]-cam.pos[0], dy = X[1]-cam.pos[1], dz = X[2]-cam.pos[2];
+  const cz = dx*cam.fwd[0] + dy*cam.fwd[1] + dz*cam.fwd[2];
+  if (!(cz > 0.02)) return {ok:false, x:0, y:0, z:cz<=0?0.02:cz};
+  const cx = dx*cam.right[0] + dy*cam.right[1] + dz*cam.right[2];
+  const cy = dx*cam.up[0] + dy*cam.up[1] + dz*cam.up[2];
+  const f = cam.focal;
+  return {ok:true, x: cam.W*0.5 + f*cx/cz, y: cam.H*0.5 + cam.vOff - f*cy/cz, z: cz};
+}
+function screenR(worldR, depth){
+  return worldR * cam.focal / Math.max(0.05, depth);
+}
+// скрыт ли точечный объект за шаром (тест «луч vs сфера»), O = начало координат
+function occluded(X){
+  const cx = cam.pos[0], cy = cam.pos[1], cz = cam.pos[2];
+  const dx = X[0]-cx, dy = X[1]-cy, dz = X[2]-cz;
+  const a = dx*dx+dy*dy+dz*dz;
+  const b = 2*(cx*dx+cy*dy+cz*dz);
+  const c = cx*cx+cy*cy+cz*cz - R*R;
+  const disc = b*b - 4*a*c;
+  if (disc <= 0) return false;                 // луч вообще мимо шара
+  const sq = Math.sqrt(disc);
+  const t1 = (-b - sq)/(2*a), t2 = (-b + sq)/(2*a);
+  // объект на t=1 скрыт, если отрезок к нему входит в шар раньше (t1<1) и выходит не до камеры
+  return t1 < 1-1e-4 && t2 > 1e-4;
+}
+// видима ли точка поверхности (для линий сетки)
+function surfaceVisible(p){
+  const X = scl(p, R);
+  const toCam = sub(cam.pos, X);
+  return dot(p, toCam) > 0.0008;
+}
+
+/* ------------------------------------------------------------------ *
+ * Силуэт шара: проекция окружности касания
+ * ------------------------------------------------------------------ */
+const SIL = {cx:0, cy:0, r:0, path:null};
+function buildSilhouette(){
+  const e = norm(cam.pos);                       // из центра к камере
+  const dist = Math.max(R+1e-3, len(cam.pos));
+  const k = R/dist;
+  const kperp = Math.sqrt(Math.max(0, 1-k*k));
+  const a = norm(cross(e, Math.abs(e[1])>0.9 ? [1,0,0] : [0,1,0]));
+  const b = cross(e, a);
+  const pts = [];
+  let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9, okCount=0;
+  const N = 72;
+  for (let i=0;i<N;i++){
+    const th = i/N*Math.PI*2;
+    const nrm = norm([
+      e[0]*k + kperp*(a[0]*Math.cos(th)+b[0]*Math.sin(th)),
+      e[1]*k + kperp*(a[1]*Math.cos(th)+b[1]*Math.sin(th)),
+      e[2]*k + kperp*(a[2]*Math.cos(th)+b[2]*Math.sin(th))
+    ]);
+    const pr = project(scl(nrm, R));
+    if (pr.ok){ pts.push(pr); minX=Math.min(minX,pr.x); maxX=Math.max(maxX,pr.x); minY=Math.min(minY,pr.y); maxY=Math.max(maxY,pr.y); okCount++; }
+  }
+  SIL.path = pts;
+  if (okCount > 2){
+    SIL.cx = (minX+maxX)/2; SIL.cy = (minY+maxY)/2;
+    SIL.r = Math.max(4, Math.max(maxX-minX, maxY-minY)/2);
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Звёзды
+ * ------------------------------------------------------------------ */
+const STARS = [];
+function buildStars(count){
+  STARS.length = 0;
+  for (let i=0;i<count;i++){
+    const d = randDir();
+    const m = Math.random();
+    STARS.push({d:d, r:0.35+m*m*1.5, a:0.25+m*0.7, tw:Math.random()*6.28, sp:0.6+Math.random()*1.8});
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Рендер
+ * ------------------------------------------------------------------ */
+let ctx = null, rctx = null;
+const LIGHT = norm([-0.42, 0.72, 0.55]);
+
+function drawStars(now){
+  const rr = Math.max(SIL.r, cam.focal*0.9);
+  for (let i=0;i<STARS.length;i++){
+    const st = STARS[i];
+    const X = scl(st.d, 60);
+    const pr = project(X);
+    if (!pr.ok) continue;
+    const dx = pr.x - SIL.cx, dy = pr.y - SIL.cy;
+    if (dx*dx+dy*dy < (rr*1.02)*(rr*1.02)) continue;    // под шаром не рисуем
+    const tw = 0.72 + 0.28*Math.sin(now*0.001*st.sp + st.tw);
+    ctx.globalAlpha = st.a*tw;
+    ctx.fillStyle = i%7===0 ? "#a8cfff" : (i%11===0 ? "#ffd9b0" : "#ffffff");
+    ctx.beginPath();
+    ctx.arc(pr.x, pr.y, st.r, 0, 6.2832);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+function drawGlow(){
+  // мягкое свечение атмосферы по краю
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  const g = ctx.createRadialGradient(SIL.cx, SIL.cy, SIL.r*0.86, SIL.cx, SIL.cy, SIL.r*1.32);
+  g.addColorStop(0, "rgba(70,150,220,0)");
+  g.addColorStop(0.42, "rgba(90,180,240,0.30)");
+  g.addColorStop(0.62, "rgba(120,200,255,0.16)");
+  g.addColorStop(1, "rgba(80,140,220,0)");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(SIL.cx, SIL.cy, SIL.r*1.34, 0, 6.2832);
+  ctx.fill();
+  ctx.restore();
+}
+function spherePath(){
+  ctx.beginPath();
+  const p = SIL.path;
+  for (let i=0;i<p.length;i++){ if (i) ctx.lineTo(p[i].x,p[i].y); else ctx.moveTo(p[i].x,p[i].y); }
+  ctx.closePath();
+}
+function drawSphere(){
+  if (!SIL.path || SIL.path.length < 3) return;
+  const lit = project(scl(LIGHT, R*0.92));
+  const lx = lit.ok ? lit.x : SIL.cx, ly = lit.ok ? lit.y : SIL.cy - SIL.r*0.4;
+  spherePath();
+  const g = ctx.createRadialGradient(lx, ly, SIL.r*0.06, SIL.cx, SIL.cy, SIL.r*1.22);
+  g.addColorStop(0,   "#2f5f7e");
+  g.addColorStop(0.35,"#1d4360");
+  g.addColorStop(0.68,"#102a41");
+  g.addColorStop(0.90,"#081524");
+  g.addColorStop(1,   "#050c16");
+  ctx.fillStyle = g;
+  ctx.fill();
+  // лёгкий блик по краю со стороны света
+  ctx.save();
+  ctx.clip();
+  const g2 = ctx.createRadialGradient(lx, ly, 0, lx, ly, SIL.r*0.95);
+  g2.addColorStop(0, "rgba(190,230,255,0.20)");
+  g2.addColorStop(0.55, "rgba(140,200,255,0.05)");
+  g2.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = g2;
+  ctx.fillRect(SIL.cx-SIL.r*1.4, SIL.cy-SIL.r*1.4, SIL.r*2.8, SIL.r*2.8);
+  ctx.restore();
+}
+function polylineFromFunc(gen, style){
+  // рисует набор дуг, прерываясь на невидимых участках
+  const pts = gen();
+  ctx.strokeStyle = style.color;
+  ctx.lineWidth = style.w;
+  ctx.lineCap = "round";
+  let run = null, alpha = 0, count = 0;
+  function flush(){
+    if (run && run.length > 1){
+      ctx.globalAlpha = Math.max(0.05, alpha/(count||1));
+      ctx.beginPath();
+      ctx.moveTo(run[0], run[1]);
+      for (let i=2;i<run.length;i+=2) ctx.lineTo(run[i], run[i+1]);
+      ctx.stroke();
+    }
+    run = null; alpha = 0; count = 0;
+  }
+  for (let i=0;i<pts.length;i++){
+    const q = pts[i];
+    if (!q.vis){ flush(); continue; }
+    if (!run) run = [];
+    run.push(q.x, q.y);
+    alpha += q.a; count++;
+  }
+  flush();
+  ctx.globalAlpha = 1;
+}
+function circlePoints(build, N){
+  // точки окружности на сфере: build(t) -> единичный вектор
+  const out = [];
+  for (let i=0;i<=N;i++){
+    const dir = build(i/N);
+    if (!surfaceVisible(dir)){ out.push({vis:false}); continue; }
+    const X = scl(dir, R*1.001);
+    const pr = project(X);
+    if (!pr.ok){ out.push({vis:false}); continue; }
+    // к лимбу линии бледнеют
+    const facing = Math.max(0, dot(dir, norm(sub(cam.pos, scl(dir, R)))));
+    out.push({vis:true, x:pr.x, y:pr.y, a:0.22+0.78*Math.pow(facing, 0.6)});
+  }
+  return out;
+}
+function drawGrid(){
+  // меридианы
+  for (let m=0;m<12;m++){
+    const lo = m/12*Math.PI;
+    const u = norm([Math.cos(lo),0,Math.sin(lo)]);
+    const pol = [0,1,0];
+    polylineFromFunc(function(){
+      return circlePoints(function(tt){
+        const a = -Math.PI/2 + tt*Math.PI;
+        return norm(add(scl(pol, Math.sin(a)), scl(u, Math.cos(a))));
+      }, 96);
+    }, {color:"#8ec8ff", w:Math.max(0.6, SIL.r*0.0045)});
+  }
+  // параллели
+  for (let l=-3;l<=3;l++){
+    if (l === 0) continue;
+    const y = l/3.6;
+    const rr = Math.sqrt(Math.max(0.0001, 1-y*y));
+    polylineFromFunc(function(){
+      return circlePoints(function(tt){
+        const a = tt*Math.PI*2;
+        return [rr*Math.cos(a), y, rr*Math.sin(a)];
+      }, 96);
+    }, {color:"#8ec8ff", w:Math.max(0.5, SIL.r*0.0035)});
+  }
+  // экватор чуть заметнее
+  polylineFromFunc(function(){
+    return circlePoints(function(tt){
+      const a = tt*Math.PI*2;
+      return [Math.cos(a), 0, Math.sin(a)];
+    }, 128);
+  }, {color:"#b7e4ff", w:Math.max(0.9, SIL.r*0.0062)});
+}
+
+function drawShadow(dir, radiusWorld, alpha){
+  const foot = scl(dir, R*1.002);
+  if (occluded(foot)) return;
+  const pr = project(foot);
+  if (!pr.ok) return;
+  const bs = tangentBasis(dir);
+  const k = radiusWorld;
+  const p1 = project(add(foot, scl(bs[0], k)));
+  const p2 = project(add(foot, scl(bs[1], k)));
+  if (!p1.ok || !p2.ok) return;
+  const v1 = [p1.x-pr.x, p1.y-pr.y], v2 = [p2.x-pr.x, p2.y-pr.y];
+  if (!isFinite(v1[0])||!isFinite(v1[1])||!isFinite(v2[0])||!isFinite(v2[1])) return;
+  if (Math.abs(v1[0]*v2[1]-v1[1]*v2[0]) < 0.02) return;
+  ctx.save();
+  ctx.translate(pr.x, pr.y);
+  ctx.transform(v1[0], v1[1], v2[0], v2[1], 0, 0);
+  const g = ctx.createRadialGradient(0,0,0,0,0,1);
+  g.addColorStop(0, "rgba(0,0,0,"+alpha+")");
+  g.addColorStop(0.6, "rgba(0,0,0,"+(alpha*0.55)+")");
+  g.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(0,0,1,0,6.2832);
+  ctx.fill();
+  ctx.restore();
+}
+function drawApple(a, now){
+  const dir = a.dir;
+  const floatH = CFG.appleFloat + Math.sin(now*0.0016 + a.pulse)*0.008;
+  const X = worldOf(dir, floatH);
+  const hidden = occluded(X);
+  const pr = project(X);
+  if (!pr.ok) return;
+  const r = screenR(CFG.appleR, pr.z);
+  if (r < 0.7) return;
+  if (!hidden) drawShadow(dir, CFG.appleR*1.15*(1 + floatH*3), 0.42);
+  if (hidden) return;
+
+  // плод
+  const g = ctx.createRadialGradient(pr.x-r*0.36, pr.y-r*0.42, r*0.08, pr.x, pr.y, r*1.05);
+  g.addColorStop(0, "#ff8f7a");
+  g.addColorStop(0.35, "#e5252b");
+  g.addColorStop(0.8, "#a3111a");
+  g.addColorStop(1, "#5d070f");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  // слегка грушевидный плод
+  ctx.ellipse(pr.x, pr.y + r*0.06, r*0.97, r*1.02, 0, 0, 6.2832);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(40,0,5,0.45)";
+  ctx.lineWidth = Math.max(0.6, r*0.09);
+  ctx.stroke();
+
+  // черенок и лист
+  ctx.strokeStyle = "#6b4423";
+  ctx.lineWidth = Math.max(1, r*0.17);
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(pr.x + r*0.04, pr.y - r*0.9);
+  ctx.quadraticCurveTo(pr.x + r*0.22, pr.y - r*1.45, pr.x + r*0.12, pr.y - r*1.95);
+  ctx.stroke();
+  ctx.fillStyle = "#3f9a4a";
+  ctx.beginPath();
+  ctx.ellipse(pr.x + r*0.52, pr.y - r*1.42, r*0.44, r*0.22, -0.55, 0, 6.2832);
+  ctx.fill();
+
+  // блик
+  ctx.fillStyle = "rgba(255,255,255,0.55)";
+  ctx.beginPath();
+  ctx.ellipse(pr.x - r*0.34, pr.y - r*0.36, r*0.24, r*0.16, -0.6, 0, 6.2832);
+  ctx.fill();
+}
+function drawSegment(pr, r, isHead){
+  const g = ctx.createRadialGradient(pr.x-r*0.34, pr.y-r*0.40, r*0.06, pr.x, pr.y, r*1.02);
+  if (isHead){
+    g.addColorStop(0, "#d6ffb0");
+    g.addColorStop(0.4, "#7ee06a");
+    g.addColorStop(0.85, "#2f8f3f");
+    g.addColorStop(1, "#155425");
+  } else {
+    g.addColorStop(0, "#b9f39a");
+    g.addColorStop(0.42, "#63c957");
+    g.addColorStop(0.85, "#26793a");
+    g.addColorStop(1, "#10401f");
+  }
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(pr.x, pr.y, r, 0, 6.2832);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(8,30,14,0.5)";
+  ctx.lineWidth = Math.max(0.5, r*0.12);
+  ctx.stroke();
+}
+function drawSnake(){
+  const n = bodyCount();
+  const items = [];
+  // голова
+  const hp = worldOf(S.p, S.h + CFG.headR*0.3);
+  const hHidden = occluded(hp);
+  items.push({kind:"head", X:hp, dir:S.p, h:S.h, r:CFG.headR, z:0, hidden:hHidden});
+  for (let i=1;i<=n;i++){
+    const st = atArc(i*CFG.spacing);
+    const rr = segRadius(i,n);
+    items.push({kind:"body", X:worldOf(st.dir, st.h + rr*0.35), dir:st.dir, h:st.h, r:rr, i:i, hidden:occluded(worldOf(st.dir, st.h + rr*0.35))});
+  }
+  // тень змеи (только когда приподнята — в основном в прыжке)
+  for (let k=0;k<items.length;k++){
+    const it = items[k];
+    if (it.hidden) continue;
+    if (it.h > 0.012) drawShadow(it.dir, it.r*(1.5 + it.h*6), Math.max(0.06, 0.34 - it.h*2.2));
+  }
+  for (let k=0;k<items.length;k++){
+    const it = items[k];
+    const pr = project(it.X);
+    if (!pr.ok){ it.skip = true; continue; }
+    it.pr = pr; it.z = pr.z;
+    // подъём читаем как увеличение: сверху камера видит высоту плохо
+    it.k = 1 + it.h*3;
+    it.r2 = screenR(it.r, pr.z)*it.k;
+  }
+  const drawList = items.filter(function(o){ return !o.skip && o.r2 > 0.4; });
+  drawList.sort(function(a,b){ return b.z - a.z; });       // дальние раньше
+  for (let k=0;k<drawList.length;k++){
+    const it = drawList[k];
+    if (it.hidden) continue;                                // дальняя сторона скрыта шаром
+    if (it.kind === "head") drawHead(it.pr, it.r2, it.k);
+    else drawSegment(it.pr, it.r2, false);
+  }
+}
+function drawHead(pr, r, k){
+  drawSegment(pr, r, true);
+  // глаза: считаем мировые позиции через локальный репер головы
+  const f = S.t, nrm = S.p;
+  const right = norm(cross(f, nrm));
+  const up = norm(cross(right, f));
+  const hp = worldOf(S.p, S.h + CFG.headR*0.3);
+  const er = CFG.headR*(k === undefined ? 1 : k);
+  for (let s=-1;s<=1;s+=2){
+    const e = add(add(hp, scl(f, er*0.52)), add(scl(right, s*er*0.50), scl(up, er*0.30)));
+    const pe = project(e);
+    if (!pe.ok) continue;
+    const re = screenR(CFG.headR*0.34, pe.z)*(k === undefined ? 1 : k);
+    ctx.fillStyle = "#f7fff4";
+    ctx.beginPath(); ctx.arc(pe.x, pe.y, re, 0, 6.2832); ctx.fill();
+    const pp = project(add(e, scl(f, er*0.16)));
+    ctx.fillStyle = "#101a12";
+    ctx.beginPath();
+    ctx.arc(pp.ok?pp.x:pe.x, pp.ok?pp.y:pe.y, re*0.52, 0, 6.2832);
+    ctx.fill();
+  }
+}
+
+/* Зона-стик: полудиск у нижнего края; внутри него подсказки осей — вбок поворот,
+ * вверх прыжок. Нарисовано всё в пределах диска, чтобы не перерисовывать змею */
+function drawPad(){
+  if (!IS_TOUCH) return;
+  if (S.mode !== "play" && S.mode !== "pause") return;
+  const r = PAD.r, cx = PAD.cx, cy = PAD.cy;
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = "rgba(126,224,106,0.20)";
+  ctx.fillStyle = "rgba(126,224,106,0.05)";
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, Math.PI, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  // горизонталь с шевронами — ось поворота, край штриха = максимальный вылет
+  const ax = r*0.74, ay = cy - r*0.28;
+  ctx.beginPath();
+  ctx.moveTo(cx-ax, ay); ctx.lineTo(cx+ax, ay);
+  ctx.moveTo(cx-ax, ay); ctx.lineTo(cx-ax+r*0.15, ay-r*0.10);
+  ctx.moveTo(cx-ax, ay); ctx.lineTo(cx-ax+r*0.15, ay+r*0.10);
+  ctx.moveTo(cx+ax, ay); ctx.lineTo(cx+ax-r*0.15, ay-r*0.10);
+  ctx.moveTo(cx+ax, ay); ctx.lineTo(cx+ax-r*0.15, ay+r*0.10);
+  ctx.stroke();
+  // кнопка прыжка: кружок с маркером «^» над осью поворота; короткий тап по нему
+  // тоже прыгает, поэтому тускнеет, когда прыжок недоступен, и вспыхивает от нажатия
+  const jy = cy - r*CFG.stickMarkY, jr = r*CFG.stickMarkR;
+  const lit = S.elapsed - stick.markAt < 0.25;
+  ctx.strokeStyle = "rgba(126,224,106," + (lit ? "0.85" : (!S.airborne && S.jumpCd <= 0 ? "0.42" : "0.14")) + ")";
+  ctx.beginPath();
+  ctx.arc(cx, jy, jr, 0, Math.PI*2);
+  ctx.moveTo(cx-jr*0.55, jy+jr*0.30); ctx.lineTo(cx, jy-jr*0.25); ctx.lineTo(cx+jr*0.55, jy+jr*0.30);
+  ctx.stroke();
+  if (stick.id === null) return;
+  const s = input.steer, a = Math.abs(s);
+  // дуга у того края купола, куда стик отклонён: нажатие видно не по змейке
+  if (a > 0.01){
+    const span = 1.3*a, rr = r*0.92;
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = "rgba(126,224,106," + (0.20 + 0.65*a).toFixed(3) + ")";
+    ctx.beginPath();
+    if (s < 0) ctx.arc(cx, cy, rr, Math.PI, Math.PI + span, false);
+    else ctx.arc(cx, cy, rr, Math.PI*2, Math.PI*2 - span, true);
+    ctx.stroke();
+    ctx.lineWidth = 1.5;
+  }
+  // под пальцем: кольцо нейтрали по центру зоны, рукоятка и стержень между ними
+  const kx = cx + stick.dx*r, ky = stick.oy - stick.up*r;
+  ctx.strokeStyle = "rgba(219,233,245,0.24)";
+  ctx.beginPath();
+  ctx.arc(cx, stick.oy, r*0.30, 0, Math.PI*2);
+  ctx.moveTo(cx, stick.oy); ctx.lineTo(kx, ky);
+  ctx.stroke();
+  ctx.fillStyle = "rgba(126,224,106," + (0.30 + 0.5*a).toFixed(3) + ")";
+  ctx.beginPath();
+  ctx.arc(kx, ky, r*0.19, 0, Math.PI*2);
+  ctx.fill();
+}
+
+function renderScene(now){
+  ctx.setTransform(cam.dpr,0,0,cam.dpr,0,0);
+  const bg = ctx.createLinearGradient(0,0,0,cam.H);
+  bg.addColorStop(0, "#05070f");
+  bg.addColorStop(0.55, "#070b16");
+  bg.addColorStop(1, "#03050b");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0,0,cam.W,cam.H);
+
+  drawStars(now);
+  buildSilhouette();
+
+  // то, что за шаром, рисуем до шара — шар их перекроет
+  const hiddenApples = [];
+  for (let i=0;i<S.apples.length;i++){
+    const a = S.apples[i];
+    if (!a) continue;
+    const X = worldOf(a.dir, CFG.appleFloat);
+    if (occluded(X)) hiddenApples.push(a);
+  }
+  for (let i=0;i<hiddenApples.length;i++) drawApple(hiddenApples[i], now);
+
+  drawGlow();
+  drawSphere();
+  drawGrid();
+
+  for (let i=0;i<S.apples.length;i++){
+    const a = S.apples[i];
+    if (!a) continue;
+    if (!occluded(worldOf(a.dir, CFG.appleFloat))) drawApple(a, now);
+  }
+  drawPad();          // под змеёй: зона не должна перекрывать саму игру
+  drawSnake();
+
+  if (S.mode === "over"){
+    const f = Math.min(1, (now - S.deathAt)/450);
+    ctx.fillStyle = "rgba(120,20,10,"+(0.28*f)+")";
+    ctx.fillRect(0,0,cam.W,cam.H);
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Радар: центр — голова, развёртка по курсу (вперёд = вверх)
+ * ------------------------------------------------------------------ */
+const RADAR = {w:184, h:184, dpr:1};
+function radarFrame(){
+  // репер головы: курс — вверх экрана радара
+  const p = S.p, f = S.t;
+  const right = norm(cross(f, p));
+  return {p:p, f:f, right:right};
+}
+function radarPos(dir, rf){
+  const c = Math.min(1, Math.max(-1, dot(dir, rf.p)));
+  const d = Math.acos(c);                        // угловое расстояние
+  if (d < 1e-4) return {x:0, y:0, d:0};
+  const g = sub(dir, scl(rf.p, c));
+  const gl = len(g);
+  // антипод: азимут не определён — кладём на дальний край «позади»
+  if (gl < 1e-4) return {x:0, y:Math.min(1, d/CFG.radarRange), d:d};
+  const ahead = (g[0]*rf.f[0]+g[1]*rf.f[1]+g[2]*rf.f[2])/gl;
+  const side  = (g[0]*rf.right[0]+g[1]*rf.right[1]+g[2]*rf.right[2])/gl;
+  const rr = Math.min(d, CFG.radarRange)/CFG.radarRange;
+  return {x: side*rr, y: -ahead*rr, d:d};
+}
+let sweep = 0;
+function drawRadar(now, dt){
+  if (!rctx) return;
+  const W = RADAR.w, H = RADAR.h;
+  rctx.setTransform(RADAR.dpr,0,0,RADAR.dpr,0,0);
+  rctx.clearRect(0,0,W,H);
+  const cx = W/2, cy = H/2;
+  const rOut = Math.min(W,H)/2 - 1;
+  const bez = rOut*0.115;
+  const rIn = rOut - bez;
+
+  // ободок
+  let g = rctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,"#5c6a78"); g.addColorStop(0.35,"#212a34");
+  g.addColorStop(0.62,"#39434f"); g.addColorStop(1,"#0d1218");
+  rctx.fillStyle = g;
+  rctx.beginPath(); rctx.arc(cx,cy,rOut,0,6.2832); rctx.fill();
+  rctx.strokeStyle = "rgba(180,205,225,0.35)";
+  rctx.lineWidth = 1;
+  rctx.beginPath(); rctx.arc(cx,cy,rOut-0.5,0,6.2832); rctx.stroke();
+
+  // экран
+  g = rctx.createRadialGradient(cx-rIn*0.25, cy-rIn*0.3, rIn*0.1, cx, cy, rIn);
+  g.addColorStop(0,"#0b2119"); g.addColorStop(0.7,"#061512"); g.addColorStop(1,"#020a08");
+  rctx.save();
+  rctx.beginPath(); rctx.arc(cx,cy,rIn,0,6.2832); rctx.clip();
+  rctx.fillStyle = g;
+  rctx.fillRect(cx-rIn,cy-rIn,rIn*2,rIn*2);
+
+  // дальномерные кольца
+  rctx.strokeStyle = "rgba(96,220,150,0.22)";
+  rctx.lineWidth = 1;
+  for (let i=1;i<=3;i++){
+    rctx.beginPath(); rctx.arc(cx,cy,rIn*i/3.05,0,6.2832); rctx.stroke();
+  }
+  // перекрестие
+  rctx.beginPath();
+  rctx.moveTo(cx-rIn,cy); rctx.lineTo(cx+rIn,cy);
+  rctx.moveTo(cx,cy-rIn); rctx.lineTo(cx,cy+rIn);
+  rctx.stroke();
+  // деления по азимуту
+  rctx.strokeStyle = "rgba(96,220,150,0.3)";
+  for (let i=0;i<24;i++){
+    const a = i/24*6.2832;
+    const L = (i%6===0) ? rIn*0.09 : rIn*0.045;
+    rctx.beginPath();
+    rctx.moveTo(cx+Math.cos(a)*rIn, cy+Math.sin(a)*rIn);
+    rctx.lineTo(cx+Math.cos(a)*(rIn-L), cy+Math.sin(a)*(rIn-L));
+    rctx.stroke();
+  }
+
+  // развёртка с затухающим шлейфом
+  sweep = (sweep + dt*1.5) % 6.2832;
+  const segs = 26, span = 0.055;
+  for (let i=0;i<segs;i++){
+    const a0 = sweep - i*span, a1 = a0 - span;
+    const al = (1 - i/segs);
+    rctx.fillStyle = "rgba(110,255,170,"+(0.16*al*al)+")";
+    rctx.beginPath();
+    rctx.moveTo(cx,cy);
+    rctx.arc(cx,cy,rIn,a1-Math.PI/2,a0-Math.PI/2);
+    rctx.closePath();
+    rctx.fill();
+  }
+  rctx.strokeStyle = "rgba(150,255,190,0.55)";
+  rctx.lineWidth = 1.4;
+  rctx.beginPath();
+  rctx.moveTo(cx,cy);
+  rctx.lineTo(cx+Math.cos(sweep-Math.PI/2)*rIn, cy+Math.sin(sweep-Math.PI/2)*rIn);
+  rctx.stroke();
+
+  // метки
+  const rf = radarFrame();
+  function angleOf(v){ let a = Math.atan2(v.x, -v.y); if (a < 0) a += 6.2832; return a; }
+  function brightness(v){
+    let d = sweep - angleOf(v);
+    while (d < 0) d += 6.2832;
+    while (d >= 6.2832) d -= 6.2832;
+    return Math.exp(-d*2.6);
+  }
+  function px(v){ return cx + v.x*rIn*0.93; }
+  function py(v){ return cy + v.y*rIn*0.93; }
+
+  // своё тело — тусклые зелёные
+  const n = bodyCount();
+  for (let i=2;i<=n;i+=1){
+    const st = atArc(i*CFG.spacing);
+    const v = radarPos(st.dir, rf);
+    if (v.d > CFG.radarRange) continue;
+    const b = brightness(v);
+    rctx.fillStyle = "rgba(90,200,120,"+(0.16+0.30*b)+")";
+    rctx.beginPath();
+    rctx.arc(px(v), py(v), Math.max(1.1, rIn*0.022), 0, 6.2832);
+    rctx.fill();
+  }
+  // яблоки — яркие красные со свечением
+  for (let i=0;i<S.apples.length;i++){
+    const a = S.apples[i];
+    if (!a) continue;
+    const v = radarPos(a.dir, rf);
+    if (v.d > CFG.radarRange) continue;
+    const b = brightness(v);
+    const x = px(v), y = py(v);
+    const far = v.d > Math.PI/2;
+    const rad = rIn*0.045;
+    const gl2 = rctx.createRadialGradient(x,y,0,x,y,rad*4.2);
+    gl2.addColorStop(0, "rgba(255,90,70,"+(0.55+0.35*b)+")");
+    gl2.addColorStop(0.45, "rgba(255,60,50,"+(0.20+0.2*b)+")");
+    gl2.addColorStop(1, "rgba(255,40,40,0)");
+    rctx.fillStyle = gl2;
+    rctx.beginPath(); rctx.arc(x,y,rad*4.2,0,6.2832); rctx.fill();
+    rctx.fillStyle = far ? "#ff7a6a" : "#ff3b30";
+    rctx.beginPath(); rctx.arc(x,y,rad,0,6.2832); rctx.fill();
+    rctx.fillStyle = "rgba(255,225,215,0.9)";
+    rctx.beginPath(); rctx.arc(x-rad*0.28,y-rad*0.28,rad*0.34,0,6.2832); rctx.fill();
+    if (far){
+      rctx.strokeStyle = "rgba(255,150,130,0.5)";
+      rctx.setLineDash([2,2]);
+      rctx.lineWidth = 1;
+      rctx.beginPath(); rctx.arc(x,y,rad*2.1,0,6.2832); rctx.stroke();
+      rctx.setLineDash([]);
+    }
+  }
+  // курсовой маркер головы в центре
+  rctx.fillStyle = "rgba(150,255,180,0.95)";
+  const mk = rIn*0.085;
+  rctx.beginPath();
+  rctx.moveTo(cx, cy-mk);
+  rctx.lineTo(cx+mk*0.72, cy+mk*0.75);
+  rctx.lineTo(cx, cy+mk*0.4);
+  rctx.lineTo(cx-mk*0.72, cy+mk*0.75);
+  rctx.closePath();
+  rctx.fill();
+
+  // лёгкая виньетка экрана
+  const vg = rctx.createRadialGradient(cx,cy,rIn*0.55,cx,cy,rIn);
+  vg.addColorStop(0,"rgba(0,0,0,0)");
+  vg.addColorStop(1,"rgba(0,0,0,0.5)");
+  rctx.fillStyle = vg;
+  rctx.fillRect(cx-rIn,cy-rIn,rIn*2,rIn*2);
+  rctx.restore();
+
+  // индикатор «вверх = курс»
+  rctx.fillStyle = "rgba(150,255,190,0.6)";
+  rctx.font = "600 "+Math.round(rOut*0.11)+"px ui-monospace, Menlo, monospace";
+  rctx.textAlign = "center";
+  rctx.fillText("В ПЕРЕД", cx, cy - rIn*0.86);
+}
+
+/* ------------------------------------------------------------------ *
+ * Звук поедания
+ * ------------------------------------------------------------------ */
+let AC = null;
+function audio(){
+  if (AC) return AC;
+  try{
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) return null;
+    AC = new Ctor();
+  }catch(e){ AC = null; }
+  return AC;
+}
+function beep(){
+  const ac = audio();
+  if (!ac) return;
+  if (ac.state === "suspended" && ac.resume) { try{ ac.resume(); }catch(e){} }
+  const t0 = ac.currentTime;
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(0.22, t0+0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0+0.19);
+  g.connect(ac.destination);
+  const o1 = ac.createOscillator();
+  o1.type = "triangle";
+  o1.frequency.setValueAtTime(660, t0);
+  o1.frequency.exponentialRampToValueAtTime(1180, t0+0.11);
+  o1.connect(g);
+  const o2 = ac.createOscillator();
+  o2.type = "sine";
+  o2.frequency.setValueAtTime(1320, t0+0.02);
+  const g2 = ac.createGain();
+  g2.gain.setValueAtTime(0.0001, t0);
+  g2.gain.exponentialRampToValueAtTime(0.09, t0+0.03);
+  g2.gain.exponentialRampToValueAtTime(0.0001, t0+0.16);
+  o2.connect(g2); g2.connect(ac.destination);
+  o1.start(t0); o1.stop(t0+0.2);
+  o2.start(t0+0.02); o2.stop(t0+0.18);
+}
+
+/* ------------------------------------------------------------------ *
+ * Ввод
+ * ------------------------------------------------------------------ */
+const KEYMAP = {
+  ArrowLeft:"left", KeyA:"left",
+  ArrowRight:"right", KeyD:"right",
+  ArrowUp:"fast", KeyW:"fast",
+  ArrowDown:"slow", KeyS:"slow"
+};
+function onKeyDown(e){
+  const code = e.code || "";
+  if (KEYMAP[code]){ input[KEYMAP[code]] = true; e.preventDefault && e.preventDefault(); return; }
+  if (code === "KeyP"){ togglePause(); e.preventDefault && e.preventDefault(); return; }
+  if (code === "Space" || code === "Enter" || code === "NumpadEnter"){
+    e.preventDefault && e.preventDefault();
+    if (S.mode === "start") startGame();
+    else if (S.mode === "over") { startGame(); }
+    else if (S.mode === "pause") togglePause();
+    else if (S.mode === "play") doJump();
+  }
+}
+function onKeyUp(e){
+  const code = e.code || "";
+  if (KEYMAP[code]){ input[KEYMAP[code]] = false; }
+}
+function togglePause(){
+  if (S.mode === "play"){ S.mode = "pause"; showOverlay("pause"); }
+  else if (S.mode === "pause"){ S.mode = "play"; showOverlay(null); }
+  clearStick();   // палец, оставшийся на экране, не должен дать поворот после снятия паузы
+}
+function startGame(){
+  resetGame();
+  S.mode = "play";
+  showOverlay(null);
+  audio();
+}
+/* Сенсор: зона-стик под большой палец — полудиск, приподнятый над нижним краем,
+ * и вертикальный стебель вверх («перевёрнутая Т»). Ноль по горизонтали — центр
+ * зоны: тап левее/правее центра уже даёт отклонение в эту сторону, чем ближе к
+ * краю — тем сильнее. Прыжок — тяга вверх от точки касания либо короткий тап по
+ * кнопке «^» в верхней щели зоны (тап решается на отпускании, чтобы удержание со
+ * сдвигом оставалось поворотом). Пауза снимается тапом в любом месте. Свободный
+ * слот помечен null: identifier первого пальца = 0, и «0 = пальца нет» молча
+ * съедал бы первое касание. */
+const stick = {id:null, ox:0, oy:0, x:0, y:0, dx:0, up:0, ready:true, markAt:-1e9};
+const tap = {id:null, x:0, y:0, ok:false, t0:0};   // тап по кнопке прыжка: ждёт отпускания
+
+function inPad(x, y){
+  const dx = x - PAD.cx, up = PAD.cy - y;   // up — насколько выше основания
+  if (up < 0) return false;
+  if (up <= PAD.r && dx*dx + up*up <= PAD.r*PAD.r) return true;                    // полудиск
+  return up <= PAD.r*CFG.stickStem && Math.abs(dx) <= PAD.r*CFG.stickStemW;        // стебель
+}
+// полоса короткого тапа по кнопке «^»: узкая вертикальная щель над центром зоны,
+// вся внутри мёртвой зоны по горизонтали — поэтому поворот от такого тапа нулевой
+function inJumpMark(x, y){
+  const dx = x - PAD.cx, up = PAD.cy - y;
+  return Math.abs(dx) <= PAD.r*CFG.stickMarkW && up >= PAD.r*CFG.stickMarkLo && up <= PAD.r*CFG.stickMarkHi;
+}
+function tapJump(){
+  if (S.mode !== "play" || S.airborne || S.jumpCd > 0) return;
+  stick.markAt = S.elapsed;   // кнопка вспыхивает только если прыжок действительно вышел
+  doJump();
+}
+function clearStick(){
+  stick.id = null;
+  stick.dx = 0; stick.up = 0; stick.ready = true;
+  input.steer = 0;
+}
+function applyStick(){
+  // горизонталь — от центра зоны, вертикаль — от точки касания; оси независимы:
+  // тяга вверх за прыжком не должна обнулять уже взятый поворот
+  let dx = (stick.x - PAD.cx)/PAD.r;
+  const up = (stick.oy - stick.y)/PAD.r;
+  dx = Math.max(-1, Math.min(1, dx));
+  stick.dx = dx;
+  stick.up = Math.max(-1, Math.min(1, up));
+  let t = (Math.abs(dx) - CFG.stickDead)/(1 - CFG.stickDead);
+  t = t < 0 ? 0 : (t > 1 ? 1 : t);
+  // ступенька stickFloor: касание сразу за мёртвой зоной — уже полный жест, а не намёк
+  const mag = t > 0 ? CFG.stickFloor + (1-CFG.stickFloor)*Math.pow(t, CFG.stickCurve) : 0;
+  input.steer = (dx < 0 ? -1 : 1) * mag;
+  if (up >= CFG.stickJump){
+    if (stick.ready){ stick.ready = false; doJump(); }
+  } else if (up < CFG.stickArm) stick.ready = true;
+}
+function claimStick(e){
+  if (stick.id !== null) return;
+  for (let i=0;i<e.changedTouches.length;i++){
+    const t = e.changedTouches[i];
+    if (!inPad(t.clientX, t.clientY)) continue;
+    stick.id = t.identifier;
+    stick.ox = stick.x = t.clientX;
+    stick.oy = stick.y = t.clientY;
+    stick.dx = 0; stick.up = 0; stick.ready = true;
+    applyStick();
+    return;
+  }
+}
+function onTouchStart(e){
+  tap.ok = false;
+  if (S.mode === "start" || S.mode === "over"){ startGame(); claimStick(e); return; }
+  if (S.mode === "pause"){ togglePause(); return; }   // тап = продолжить, без слепого поворота
+  const t = e.changedTouches[0];
+  // короткий тап по кнопке «^» — прыжок. Палец при этом остаётся стиком, а сам
+  // прыжок решается на отпускании: удержание со сдвигом — это жест поворота
+  if (t && inJumpMark(t.clientX, t.clientY)){
+    tap.id = t.identifier; tap.x = t.clientX; tap.y = t.clientY; tap.t0 = S.elapsed; tap.ok = true;
+  }
+  claimStick(e);
+}
+function onTouchMove(e){
+  for (let i=0;i<e.changedTouches.length;i++){          // сдвинулся — значит жест, а не тап по кнопке
+    const t = e.changedTouches[i];
+    if (tap.ok && t.identifier === tap.id &&
+        Math.hypot(t.clientX-tap.x, t.clientY-tap.y) > PAD.r*CFG.stickTapMove) tap.ok = false;
+  }
+  if (stick.id === null) return;
+  for (let i=0;i<e.changedTouches.length;i++){
+    const t = e.changedTouches[i];
+    if (t.identifier !== stick.id) continue;
+    stick.x = t.clientX; stick.y = t.clientY;
+    applyStick();
+    return;
+  }
+}
+function onTouchEnd(e){
+  for (let i=0;i<e.changedTouches.length;i++){
+    const t = e.changedTouches[i];
+    if (t.identifier === stick.id) clearStick();
+    if (tap.ok && t.identifier === tap.id){
+      tap.ok = false;
+      if (S.elapsed - tap.t0 <= CFG.stickTapTime) tapJump();
+    }
+  }
+}
+// ОС забрала жест (свайп от края и т.п.) — прыжок на отпускании не нужен
+function onTouchCancel(e){
+  tap.ok = false;
+  onTouchEnd(e);
+}
+
+/* ------------------------------------------------------------------ *
+ * HUD / оверлеи
+ * ------------------------------------------------------------------ */
+const el = {};
+function syncHud(){
+  if (el.score) el.score.textContent = String(S.score);
+  if (el.best) el.best.textContent = String(S.best);
+}
+function showOverlay(kind){
+  if (!el.overlay || !el.card) return;
+  if (!kind){ el.overlay.classList.remove("on"); return; }
+  let html = "";
+  if (kind === "start"){
+    html =
+      '<h1>Змейка на шаре</h1>'+
+      '<p class="sub">Без краёв: ползай по сфере в любом направлении</p>'+
+      '<div class="keys">'+
+        '<b>← → / A D</b><span>поворот</span>'+
+        '<b>↑ / W</b><span>ускорение</span>'+
+        '<b>↓ / S</b><span>торможение</span>'+
+        '<b>Пробел</b><span>прыжок через хвост</span>'+
+        '<b>P</b><span>пауза</span>'+
+        '<b>Телефон</b><span>стик внизу: вбок — поворот, у края резче</span>'+
+        '<b>^ / вверх</b><span>тап по маркеру или тяга — прыжок</span>'+
+      '</div>'+
+      '<div class="prompt">Пробел или тап — начать</div>';
+  } else if (kind === "pause"){
+    html = '<h1>Пауза</h1><p class="sub">Счёт: '+S.score+'</p><div class="prompt">P или тап — продолжить</div>';
+  } else if (kind === "over"){
+    html = '<h1 class="over">Игра окончена</h1>'+
+      '<div class="big">'+S.score+'</div>'+
+      '<p class="sub">Рекорд: '+S.best+'</p>'+
+      '<div class="prompt">Пробел, Enter или тап — заново</div>';
+  }
+  el.card.innerHTML = html;
+  el.overlay.classList.add("on");
+}
+
+/* ------------------------------------------------------------------ *
+ * Размер канваса
+ * ------------------------------------------------------------------ */
+function resize(){
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  cam.dpr = dpr;
+  cam.W = Math.max(160, window.innerWidth || 800);
+  cam.H = Math.max(160, window.innerHeight || 600);
+  el.scene.width = Math.round(cam.W*dpr);
+  el.scene.height = Math.round(cam.H*dpr);
+  el.scene.style.width = cam.W+"px";
+  el.scene.style.height = cam.H+"px";
+  const portrait = cam.H > cam.W*1.15;
+  cam.focal = 0.5 * Math.min(cam.W, cam.H*1.18) / Math.tan(CFG.fov/2) * (portrait ? CFG.portraitZoom : 1);
+  cam.vOff = portrait ? -cam.H*CFG.portraitLift : 0;
+
+  // зона-стик: основание полудиска приподнято над нижним краем — туда попадает
+  // системный свайп «назад» и панель жестов, палец не должен в них попадать
+  PAD.cx = cam.W*0.5;
+  PAD.cy = cam.H - Math.max(26, cam.H*0.09);
+  PAD.r = Math.max(64, Math.min(cam.W*0.30, cam.H*0.17));
+
+  const rect = el.radar.getBoundingClientRect ? el.radar.getBoundingClientRect() : {width:184,height:184};
+  RADAR.w = Math.max(80, Math.round(rect.width || 184));
+  RADAR.h = Math.max(80, Math.round(rect.height || 184));
+  RADAR.dpr = dpr;
+  el.radar.width = Math.round(RADAR.w*dpr);
+  el.radar.height = Math.round(RADAR.h*dpr);
+}
+
+/* ------------------------------------------------------------------ *
+ * Цикл
+ * ------------------------------------------------------------------ */
+let last = 0;
+function frame(now){
+  if (!last) last = now;
+  let dt = (now - last)/1000;
+  last = now;
+  if (dt > 0.05) dt = 0.05;
+  if (dt < 0) dt = 0;
+  update(dt);
+  updateCamera(dt);
+  renderScene(now);
+  drawRadar(now, dt);
+  window.requestAnimationFrame(frame);
+}
+
+/* ------------------------------------------------------------------ *
+ * Отладочный хук для проверки без браузера
+ * ------------------------------------------------------------------ */
+window.__SNAKE = {
+  S: S, CFG: CFG, cam: cam, pad: PAD, input: input, stick: stick, tap: tap,
+  snapshot: function(){
+    const head = worldOf(S.p, S.h + CFG.headR*0.3);
+    const pr = project(head);
+    const aheadDir = rot(S.p, norm(cross(S.p,S.t)), 0.5);
+    const prAhead = project(scl(aheadDir, R));
+    const top = {x:SIL.cx, y:SIL.cy - SIL.r};
+    return {
+      mode:S.mode, score:S.score, best:S.best, alive:S.alive,
+      h:S.h, airborne:S.airborne, jumpCd:S.jumpCd, landGrace:S.landGrace,
+      segs:bodyCount(), trailLen:S.trail.length, s:S.s, speed:currentSpeed(),
+      camDist:cam.dist, focal:cam.focal, W:cam.W, H:cam.H,
+      headX:pr.x, headY:pr.y, headOk:pr.ok, headZ:pr.z,
+      headRpx:screenR(CFG.headR, pr.z),
+      aheadY:prAhead.ok ? prAhead.y : NaN,
+      silCx:SIL.cx, silCy:SIL.cy, silR:SIL.r, topY:top.y,
+      p:S.p.slice(), t:S.t.slice(),
+      right:cross(S.t,S.p).slice(),
+      apples:S.apples.map(function(a){ return a ? a.dir.slice() : null; })
+    };
+  },
+  update: update,
+  updateCamera: updateCamera,
+  render: renderScene,
+  key: function(code, down){ down ? onKeyDown({code:code, preventDefault:function(){}}) : onKeyUp({code:code}); },
+  jump: doJump,
+  pause: togglePause,
+  start: startGame,
+  die: die,
+  placeApple: function(i, dir){ S.apples[i] = {dir:norm(dir), born:0, pulse:0}; },
+  setSteer: function(v){ input.left = input.right = false; input.steer = Math.max(-1, Math.min(1, v)); },
+  setThrottle: function(v){ input.fast = v > 0; input.slow = v < 0; },
+  projectPoint: function(dir){ return project(scl(norm(dir), R)); },
+  occluded: function(dir, h){ return occluded(worldOf(norm(dir), (h||0)+0.02)); },
+  radarPos: function(dir){ return radarPos(norm(dir), radarFrame()); },
+  reset: resetGame
+};
+
+/* ------------------------------------------------------------------ *
+ * Инициализация
+ * ------------------------------------------------------------------ */
+function boot(){
+  el.scene = document.getElementById("scene");
+  el.radar = document.getElementById("radar");
+  el.score = document.getElementById("score");
+  el.best = document.getElementById("best");
+  el.overlay = document.getElementById("overlay");
+  el.card = document.getElementById("card");
+  el.touchhint = document.getElementById("touchhint");
+  ctx = el.scene.getContext("2d");
+  rctx = el.radar.getContext("2d");
+
+  S.best = loadRecord();
+  buildStars(560);
+  resize();
+  resetGame();
+  S.mode = "start";
+  showOverlay("start");
+  syncHud();
+
+  IS_TOUCH = matchMedia("(pointer: coarse)").matches;
+  if (IS_TOUCH && el.touchhint) el.touchhint.classList.add("on");
+
+  window.addEventListener("keydown", onKeyDown, {passive:false});
+  window.addEventListener("keyup", onKeyUp);
+  window.addEventListener("resize", resize);
+  window.addEventListener("blur", function(){ if (S.mode === "play") togglePause(); });
+  document.addEventListener("visibilitychange", function(){
+    if (document.hidden && S.mode === "play") togglePause();
+  });
+  const target = el.scene;
+  target.addEventListener("touchstart", onTouchStart, {passive:false});
+  target.addEventListener("touchmove", onTouchMove, {passive:false});
+  target.addEventListener("touchend", onTouchEnd);
+  target.addEventListener("touchcancel", onTouchCancel);
+  target.addEventListener("mousedown", function(ev){
+    if (S.mode === "start" || S.mode === "over") startGame();
+    else if (S.mode === "pause") togglePause();
+  });
+
+  window.requestAnimationFrame(frame);
+}
+
+if (typeof document !== "undefined" && document.getElementById("scene")) boot();
+})();
+</script>
+</body>
+</html>
